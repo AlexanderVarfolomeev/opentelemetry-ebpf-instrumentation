@@ -1251,6 +1251,13 @@ static __always_inline bool handle_existing_tp_pid(struct sk_msg_md *msg,
                                                    const egress_key_t *e_key,
                                                    const egress_key_t *buf_key,
                                                    tp_info_pid_t *tp_pid) {
+    // A previous send can leave its HTTP context waiting for tcp_sendmsg.
+    // Let this send scan its own headers before scheduling either form of propagation.
+    if (tp_pid->valid && tp_pid->written && tp_pid->req_type == k_event_type_http_client) {
+        clear_tp_info_pid(e_key);
+        return false;
+    }
+
     if (inject_flags & k_inject_tcp_options) {
         schedule_write_tcp_option(msg, tp_pid);
     }
@@ -1570,14 +1577,18 @@ int obi_packet_extender_create_tp(struct sk_msg_md *msg) {
 
     tp_p->written = 1;
 
-    // associate this tp_info to this request
-    set_tp_info_pid(&t_ctx->e_key, tp_p);
+    // Keep TCP-only propagation, but don't publish a synthetic header context
+    // when the process exports its own traces and we skip the header.
+    const bool write_headers = inject_http_headers();
+    if (write_headers || !(inject_flags & k_inject_http_headers)) {
+        set_tp_info_pid(&t_ctx->e_key, tp_p);
+    }
 
     if (inject_flags & k_inject_tcp_options) {
         schedule_write_tcp_option(msg, tp_p);
     }
 
-    if (inject_http_headers()) {
+    if (write_headers) {
         // write the HTTP headers
         bpf_tail_call_static(msg, &extender_jump_table, k_tail_write_msg_traceparent);
         bpf_d_printk("tailcall failed [%s]", __FUNCTION__);

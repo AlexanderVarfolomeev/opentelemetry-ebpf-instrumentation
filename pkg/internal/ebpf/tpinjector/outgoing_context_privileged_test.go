@@ -6,9 +6,11 @@
 package tpinjector
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/hex"
 	"net"
+	"net/http"
 	"os"
 	"testing"
 
@@ -16,6 +18,41 @@ import (
 	"github.com/cilium/ebpf/link"
 	"github.com/stretchr/testify/require"
 )
+
+// Only sk_msg is attached, so the HTTP tracer never consumes the previous
+// request's context. Each write starts a new request on the same connection.
+func TestHTTP1ContextNotReusedAcrossRequests(t *testing.T) {
+	const (
+		traceA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		traceB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		a      = "00-" + traceA + "-1111111111111111-01"
+		b      = "00-" + traceB + "-2222222222222222-00"
+	)
+	objs := loadSocketGuardHarnessWith(t, map[string]any{"filter_pids": int32(0)})
+	c := newGuardConn(t, objs)
+	c.send([]byte("GET /a HTTP/1.1\r\nHost: localhost\r\nTraceparent: " + a + "\r\n\r\n"))
+	c.send([]byte("GET /b HTTP/1.1\r\nHost: localhost\r\nTraceparent: " + b + "\r\n\r\n"))
+
+	var scheduled BpfTpInfoPidT
+	require.NoError(t, objs.SkTpInfoPidMap.Lookup(uint32(c.fd), &scheduled))
+	c.send([]byte("GET /c HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+
+	reader := bufio.NewReader(bytes.NewReader(c.received()))
+	readHeaders := func() []string {
+		t.Helper()
+		req, err := http.ReadRequest(reader)
+		require.NoError(t, err)
+		require.NoError(t, req.Body.Close())
+		return req.Header.Values("Traceparent")
+	}
+	require.Equal(t, []string{a}, readHeaders())
+	require.Equal(t, []string{b}, readHeaders())
+	require.Equal(t, traceB, hex.EncodeToString(scheduled.Tp.TraceId[:]))
+	third := readHeaders()
+	require.Len(t, third, 1)
+	require.NotContains(t, third[0], traceA)
+	require.NotContains(t, third[0], traceB)
+}
 
 // A different process (such as kubelet) can reuse both ports in the node-wide
 // outgoing map. Exercise actual sk_msg injection and the bytes received by HTTP.
