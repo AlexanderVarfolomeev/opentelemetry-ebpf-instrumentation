@@ -22,6 +22,9 @@ const (
 
 	formatCodeSmallULong byte = 0x53
 	formatCodeULong      byte = 0x80
+	formatCodeList0      byte = 0x45
+	formatCodeList8      byte = 0xc0
+	formatCodeList32     byte = 0xd0
 
 	// Described-type prefix sizes: 0x00 constructor + format code + (1|8)-byte value.
 	smallULongDescriptorSize = 3
@@ -58,6 +61,7 @@ var (
 	errNotDescribed      = errors.New("AMQP performative is not described")
 	errTruncated         = errors.New("AMQP ulong descriptor truncated")
 	errBadEncoding       = errors.New("unsupported AMQP descriptor encoding")
+	errTransferNotList   = errors.New("AMQP transfer value is not a list")
 	errUnknownDescriptor = errors.New("unknown AMQP performative descriptor")
 )
 
@@ -159,6 +163,7 @@ func parseDescriptor(r *largebuf.LargeBufferReader, ft frameType, bodyLen int) (
 		return 0, false, errBodyTooShort
 	}
 
+	bodyEnd := r.ReadOffset() + bodyLen
 	constructor, err := r.ReadU8()
 	if err != nil {
 		return 0, false, err
@@ -195,6 +200,17 @@ func parseDescriptor(r *largebuf.LargeBufferReader, ft frameType, bodyLen int) (
 
 	if !isKnownPerformativeDescriptor(ft, desc) {
 		return 0, false, errUnknownDescriptor
+	}
+
+	// A transfer is a described list. The capture may end just after the descriptor.
+	if desc == descriptorTransfer && r.ReadOffset() < bodyEnd {
+		code, err := r.ReadU8()
+		if err != nil {
+			return 0, false, err
+		}
+		if code != formatCodeList0 && code != formatCodeList8 && code != formatCodeList32 {
+			return 0, false, errTransferNotList
+		}
 	}
 
 	return desc, true, nil
