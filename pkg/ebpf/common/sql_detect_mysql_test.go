@@ -202,6 +202,14 @@ func TestMySQLFallbackPacketBoundaries(t *testing.T) {
 		assert.Equal(t, request.DBMySQL, kind)
 		assert.Equal(t, "SELECT", op)
 	})
+
+	t.Run("packet one byte short with nonzero sequence ID", func(t *testing.T) {
+		packet := mysqlSeqPacket(1, append([]byte{kMySQLQuery}, "SELECT 1;"...))
+		captured := packet[:len(packet)-1]
+		op, _, _, kind := detectSQLPayload(false, largebuf.NewLargeBufferFrom(captured))
+		assert.Equal(t, request.DBGeneric, kind)
+		assert.Empty(t, op)
+	})
 }
 
 func TestSkipMySQLNoResponseCommands(t *testing.T) {
