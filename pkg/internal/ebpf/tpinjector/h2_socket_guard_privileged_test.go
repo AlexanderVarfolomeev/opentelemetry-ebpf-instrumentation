@@ -237,9 +237,9 @@ func TestOTelTraceExportStopsHeaderInjectionOnExistingSocket(t *testing.T) {
 				conn.send(tc.setup)
 			}
 			conn.send(tc.before)
+			var previous BpfTpInfoPidT
 			if len(tc.setup) == 0 {
-				var stored BpfTpInfoPidT
-				require.NoError(t, objs.OutgoingTraceMap.Lookup(key, &stored), "the injected request leaves its context")
+				require.NoError(t, objs.OutgoingTraceMap.Lookup(key, &previous), "the injected request leaves its context")
 				require.NoError(t, objs.SkTpInfoPidMap.Delete(uint32(conn.fd)))
 			}
 			filter.Filter([]request.Span{{
@@ -255,6 +255,7 @@ func TestOTelTraceExportStopsHeaderInjectionOnExistingSocket(t *testing.T) {
 				var tp BpfTpInfoPidT
 				require.NoError(t, objs.SkTpInfoPidMap.Lookup(uint32(conn.fd), &tp))
 				require.Equal(t, uint8(1), tp.Valid, "TCP option scheduling must continue")
+				require.NotEqual(t, previous.Tp.TraceId, tp.Tp.TraceId, "the TCP option must not repeat the previous request")
 				require.ErrorIs(t, objs.OutgoingTraceMap.Lookup(key, &tp), ebpf.ErrKeyNotExist,
 					"as with header propagation disabled, a skipped header must not be left as written")
 			}
