@@ -117,6 +117,12 @@ func detectSQLPayload(useHeuristics bool, b *largebuf.LargeBuffer) (string, []st
 
 	view := b.UnsafeView()
 	if sqlKind == request.DBMySQL {
+		// A capture may end mid-command, but a MySQL command starts at sequence zero.
+		// Without either signal, a SQL keyword in binary traffic can look like a query.
+		length, seqID, ok := mysqlPacketHeader(b, 0)
+		if !ok || (seqID != mysqlCommandSeqID && length > len(view)-sqlprune.MySQLHdrSize) {
+			return "", nil, "", request.DBGeneric
+		}
 		view = mysqlFirstPacket(view)
 	}
 
