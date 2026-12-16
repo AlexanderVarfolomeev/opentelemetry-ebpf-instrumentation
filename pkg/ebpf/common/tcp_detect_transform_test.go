@@ -103,6 +103,32 @@ func TestReadTCPRequestIntoSpan_SQLServerTrafficIsServerSpan(t *testing.T) {
 	assert.Equal(t, "accounts", span.Path)
 }
 
+func TestReadTCPRequestIntoSpan_MSSQLResponseIsNotAQuery(t *testing.T) {
+	// A TDS result row can contain SQL text even when the query was not captured.
+	response := makeTDSPacket(kMSSQLResponse, 0x01, []byte("DELETE FROM accounts"))
+	event := makeTCPReq(string(response), 49152)
+	ctx, cfg, filter := newTraceDispatcherTestContext()
+	defer ctx.Close()
+
+	for _, heuristics := range []bool{false, true} {
+		cfg.HeuristicSQLDetect = heuristics
+		record := &ringbuf.Record{RawSample: traceRecordBytes(&event)}
+		span, ignore, err := ReadTCPRequestIntoSpan(ctx, cfg, record, filter)
+		require.NoError(t, err)
+		assert.True(t, ignore, "heuristics=%t: unexpected %s span", heuristics, span.Method)
+	}
+
+	// The fallback must still find a batch in the opposite direction.
+	batch := makeTDSPacket(kMSSQLBatch, 0x01, []byte{'S', 0, 'E', 0, 'L', 0, 'E', 0, 'C', 0, 'T', 0, ' ', 0, '1', 0})
+	event.RespLen = uint32(copy(event.Rbuf[:], batch))
+	record := &ringbuf.Record{RawSample: traceRecordBytes(&event)}
+	span, ignore, err := ReadTCPRequestIntoSpan(ctx, cfg, record, filter)
+	require.NoError(t, err)
+	require.False(t, ignore)
+	assert.Equal(t, "SELECT", span.Method)
+	assert.Equal(t, int(request.DBMSSQL), span.SubType)
+}
+
 func pgWireMsg(typ byte, body string) []byte {
 	msg := binary.BigEndian.AppendUint32([]byte{typ}, uint32(4+len(body)+1))
 	msg = append(msg, body...)

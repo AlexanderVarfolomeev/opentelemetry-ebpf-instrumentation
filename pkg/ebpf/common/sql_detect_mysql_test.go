@@ -162,6 +162,56 @@ func TestMySQLQueryTextBoundedToPacket(t *testing.T) {
 	})
 }
 
+func TestReadTCPRequestIntoSpan_VictoriaMetricsNotMySQL(t *testing.T) {
+	// A zstd block from a synthetic VictoriaMetrics batch with a method="DELETE" label.
+	// As a MySQL header it claims a 604-byte COM_QUERY with sequence ID 244.
+	block, err := hex.DecodeString("5c0200f403004b3a0100000013687474705f72657175657374735f746f74616c" +
+		"0003656e76000470726f6400066d6574686f64000644454c455445093ff00000" +
+		"00000000030063850cbfca380036")
+	require.NoError(t, err)
+
+	event := makeTCPReq(string(block), 49152)
+	event.ConnInfo.D_port = 8400
+	event.RespLen = 1
+	event.Rbuf[0] = 1
+
+	ctx, cfg, filter := newTraceDispatcherTestContext()
+	defer ctx.Close()
+
+	for _, heuristics := range []bool{false, true} {
+		cfg.HeuristicSQLDetect = heuristics
+		record := &ringbuf.Record{RawSample: traceRecordBytes(&event)}
+		span, ignore, err := ReadTCPRequestIntoSpan(ctx, cfg, record, filter)
+		require.NoError(t, err)
+		assert.True(t, ignore, "heuristics=%t: unexpected %s span", heuristics, span.Method)
+	}
+}
+
+func TestMySQLFallbackPacketBoundaries(t *testing.T) {
+	t.Run("truncated first packet", func(t *testing.T) {
+		packet := mysqlPacket(kMySQLQuery, []byte("SELECT 1 FROM accounts"))
+		captured := packet[:sqlprune.MySQLHdrSize+1+len("SELECT 1")]
+		op, _, _, kind := detectSQLPayload(false, largebuf.NewLargeBufferFrom(captured))
+		assert.Equal(t, request.DBMySQL, kind)
+		assert.Equal(t, "SELECT", op)
+	})
+
+	t.Run("complete packet with nonzero sequence ID", func(t *testing.T) {
+		packet := mysqlSeqPacket(1, append([]byte{kMySQLQuery}, "SELECT 1"...))
+		op, _, _, kind := detectSQLPayload(false, largebuf.NewLargeBufferFrom(packet))
+		assert.Equal(t, request.DBMySQL, kind)
+		assert.Equal(t, "SELECT", op)
+	})
+
+	t.Run("packet one byte short with nonzero sequence ID", func(t *testing.T) {
+		packet := mysqlSeqPacket(1, append([]byte{kMySQLQuery}, "SELECT 1;"...))
+		captured := packet[:len(packet)-1]
+		op, _, _, kind := detectSQLPayload(false, largebuf.NewLargeBufferFrom(captured))
+		assert.Equal(t, request.DBGeneric, kind)
+		assert.Empty(t, op)
+	})
+}
+
 func TestSkipMySQLNoResponseCommands(t *testing.T) {
 	skipMySQLNoResponseCommands := func(b []byte) ([]byte, []uint32) {
 		var closedStmtIDs []uint32
