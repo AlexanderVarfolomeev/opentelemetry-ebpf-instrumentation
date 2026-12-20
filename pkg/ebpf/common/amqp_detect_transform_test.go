@@ -25,6 +25,9 @@ func makeAMQP10Header(protocolID byte) []byte {
 
 func makeAMQPSmallPerformativeFrame(descriptor byte) []byte {
 	body := []byte{0x00, 0x53, descriptor, 0x45}
+	if descriptor == testDescriptorTransfer {
+		body = append(body[:3], 0xc0, 2, 1, 0x43) // list8, handle 0
+	}
 	frame := make([]byte, 8+len(body))
 	binary.BigEndian.PutUint32(frame[:4], uint32(len(frame)))
 	frame[4] = 2

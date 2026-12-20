@@ -131,23 +131,19 @@ func TestParsePerformativeDescriptor(t *testing.T) {
 		assert.Equal(t, descriptorTransfer, descriptor)
 	})
 
-	t.Run("transfer with list8 or list32 and a zero handle", func(t *testing.T) {
-		for _, fields := range [][]byte{
-			{0xc0, 0x02, 0x01, 0x43},
-			{0xd0, 0, 0, 0, 5, 0, 0, 0, 1, 0x43},
+	t.Run("transfer requires a list with a handle", func(t *testing.T) {
+		for name, body := range map[string][]byte{
+			"null":         {0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x14, 0x40},
+			"list0":        {0x00, 0x53, 0x14, 0x45},
+			"empty list32": {0x00, 0x53, 0x14, 0xd0, 0, 0, 0, 4, 0, 0, 0, 0},
+			"absent":       {0x00, 0x53, 0x14},
 		} {
-			body := append([]byte{0x00, 0x53, 0x14}, fields...)
-			frame := makeFrameWithBody(frameTypeAMQP, body)
-			result, err := Parse(newLargeBufferReader(frame))
-			require.NoError(t, err)
-			assert.Equal(t, 1, result.TransferCount)
+			t.Run(name, func(t *testing.T) {
+				frame := makeFrameWithBody(frameTypeAMQP, body)
+				_, err := Parse(newLargeBufferReader(frame))
+				require.ErrorIs(t, err, ErrNotAMQP)
+			})
 		}
-	})
-
-	t.Run("ulong transfer descriptor followed by null", func(t *testing.T) {
-		frame := makeFrameWithBody(frameTypeAMQP, []byte{0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x14, 0x40})
-		_, err := Parse(newLargeBufferReader(frame))
-		require.ErrorIs(t, err, ErrNotAMQP)
 	})
 
 	t.Run("empty body is heartbeat", func(t *testing.T) {

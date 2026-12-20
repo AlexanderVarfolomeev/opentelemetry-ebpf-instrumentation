@@ -124,8 +124,7 @@ func decodeBodyDescriptor(r *largebuf.LargeBufferReader, frameStart, available i
 	if err := skipToOffset(r, frameStart+bodyStart); err != nil {
 		return 0, false, err
 	}
-	desc, found, err := parseDescriptor(r, header.Type, available-bodyStart)
-	return desc, found, err
+	return parseDescriptor(r, header)
 }
 
 func skipToOffset(r *largebuf.LargeBufferReader, offset int) error {

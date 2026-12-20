@@ -17,13 +17,16 @@ func makeProtocolHeader(id protocolID) []byte {
 	return []byte{'A', 'M', 'Q', 'P', byte(id), 1, 0, 0}
 }
 
-// makeFrame builds an AMQP frame with a smallulong descriptor and a single boolean-true field.
+// makeFrame builds an AMQP frame with a smallulong descriptor.
 func makeFrame(ft frameType, descriptor descriptor) []byte {
 	return makeFrameOnChannel(ft, descriptor, 0)
 }
 
 func makeFrameOnChannel(ft frameType, descriptor descriptor, channel uint16) []byte {
 	body := []byte{describedTypeConstructor, formatCodeSmallULong, byte(descriptor), 0x45}
+	if descriptor == descriptorTransfer {
+		body = append(body[:smallULongDescriptorSize], 0xc0, 2, 1, 0x43) // list8, handle 0
+	}
 	frame := make([]byte, frameHeaderSize+len(body))
 	binary.BigEndian.PutUint32(frame[:4], uint32(len(frame)))
 	frame[4] = minDataOffsetWords
@@ -38,6 +41,7 @@ func makeULongFrame(ft frameType, descriptor descriptor) []byte {
 	body[0] = describedTypeConstructor
 	body[1] = formatCodeULong
 	binary.BigEndian.PutUint64(body[2:], uint64(descriptor))
+	body = append(body, 0xd0, 0, 0, 0, 5, 0, 0, 0, 1, 0x43) // list32, handle 0
 
 	frame := make([]byte, frameHeaderSize+len(body))
 	binary.BigEndian.PutUint32(frame[:4], uint32(len(frame)))
@@ -159,7 +163,7 @@ func TestParseProtocolHeaderNegotiation(t *testing.T) {
 
 func TestParseTruncatedTransferBody(t *testing.T) {
 	frame := makeFrame(frameTypeAMQP, descriptorTransfer)
-	payload := append(makeProtocolHeader(protocolIDAMQP), frame[:len(frame)-1]...)
+	payload := append(makeProtocolHeader(protocolIDAMQP), frame[:frameHeaderSize+smallULongDescriptorSize]...)
 
 	looks, transfer, err := parseTransferPresence(payload)
 	require.NoError(t, err)
