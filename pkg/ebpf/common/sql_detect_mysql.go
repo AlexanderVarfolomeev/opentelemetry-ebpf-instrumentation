@@ -4,7 +4,6 @@
 package ebpfcommon // import "go.opentelemetry.io/obi/pkg/ebpf/common"
 
 import (
-	"encoding/binary"
 	"log/slog"
 	"strings"
 
@@ -19,8 +18,9 @@ type mysqlPreparedStatementsKey struct {
 }
 
 type mySQLHdr struct {
-	length  uint32 // payload length + sequence ID
-	command uint8  // command type
+	length  int
+	seqID   byte
+	command byte
 }
 
 // https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_init_db.html
@@ -46,36 +46,25 @@ const kMySQLStmtClose = uint8(0x19)
 
 const mysqlStatementIDSize = 4
 
-func readMySQLHeader(b []byte) mySQLHdr {
-	hdr := mySQLHdr{}
+func readMySQLHeader(b *largebuf.LargeBuffer) mySQLHdr {
+	// Only identify a command if we captured at least one byte after the opcode.
+	if b.Len() < sqlprune.MySQLHdrSize+2 {
+		return mySQLHdr{}
+	}
 
-	hdr.length = binary.LittleEndian.Uint32(b[:4])
-	hdr.length &= mysqlPayloadLengthMask
-	hdr.command = b[4]
-
-	return hdr
+	length, seqID, ok := mysqlPacketHeader(b, 0)
+	if !ok {
+		return mySQLHdr{}
+	}
+	command, ok := mysqlByteAt(b, sqlprune.MySQLHdrSize)
+	if !ok {
+		return mySQLHdr{}
+	}
+	return mySQLHdr{length: length, seqID: seqID, command: command}
 }
 
-func isMySQL(b *largebuf.LargeBuffer) bool {
-	// 4-byte header (3-byte length + 1-byte sequence ID) + command byte + at least 1 payload byte
-	if b.Len() < 6 {
-		return false
-	}
-
-	length, err := b.U32LEAt(0)
-	if err != nil {
-		return false
-	}
-	length &= mysqlPayloadLengthMask
-	if length == 0 {
-		return false
-	}
-	command, err := b.U8At(4)
-	if err != nil {
-		return false
-	}
-
-	return command == kMySQLQuery || command == kMySQLPrepare || command == kMySQLExecute
+func (h mySQLHdr) isSQLCommand() bool {
+	return h.length > 0 && (h.command == kMySQLQuery || h.command == kMySQLPrepare || h.command == kMySQLExecute)
 }
 
 func mysqlNoResponseCommand(command uint8) bool {
@@ -131,13 +120,6 @@ func mysqlPreparedStatements(b []byte) (string, string, string) {
 	}
 
 	return op, table, text
-}
-
-func mysqlFirstPacket(b []byte) []byte {
-	if len(b) < sqlprune.MySQLHdrSize+1 {
-		return b
-	}
-	return b[:min(len(b), sqlprune.MySQLHdrSize+int(readMySQLHeader(b).length))]
 }
 
 func handleMySQL(parseCtx *EBPFParseContext, event *TCPRequestInfo, requestBuffer, responseBuffer *largebuf.LargeBuffer) (request.Span, error) {

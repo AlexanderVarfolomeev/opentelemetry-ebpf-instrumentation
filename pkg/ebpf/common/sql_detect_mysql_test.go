@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -64,6 +65,7 @@ func TestMySQLParsing(t *testing.T) {
 			valid: true,
 			result: mySQLHdr{
 				length:  0x21,
+				seqID:   1,
 				command: 0x3,
 			},
 		},
@@ -87,9 +89,9 @@ func TestMySQLParsing(t *testing.T) {
 		},
 	} {
 		t.Run(ts.name, func(t *testing.T) {
-			hdr := readMySQLHeader(ts.bytes)
+			hdr := readMySQLHeader(largebuf.NewLargeBufferFrom(ts.bytes))
 			assert.Equal(t, ts.result, hdr)
-			assert.Equal(t, ts.valid, isMySQL(largebuf.NewLargeBufferFrom(ts.bytes)))
+			assert.Equal(t, ts.valid, hdr.isSQLCommand())
 		})
 	}
 }
@@ -173,19 +175,29 @@ func TestReadTCPRequestIntoSpan_VictoriaMetricsNotMySQL(t *testing.T) {
 	event.RespLen = 1
 	event.Rbuf[0] = 1
 
-	ctx, cfg, filter := newTraceDispatcherTestContext()
-	defer ctx.Close()
-
 	for _, heuristics := range []bool{false, true} {
-		cfg.HeuristicSQLDetect = heuristics
-		record := &ringbuf.Record{RawSample: traceRecordBytes(&event)}
-		span, ignore, err := ReadTCPRequestIntoSpan(ctx, cfg, record, filter)
-		require.NoError(t, err)
-		assert.True(t, ignore, "heuristics=%t: unexpected %s span", heuristics, span.Method)
+		t.Run(fmt.Sprintf("HeuristicSQLDetect=%t", heuristics), func(t *testing.T) {
+			ctx, cfg, filter := newTraceDispatcherTestContext()
+			defer ctx.Close()
+			cfg.HeuristicSQLDetect = heuristics
+
+			record := &ringbuf.Record{RawSample: traceRecordBytes(&event)}
+			span, ignore, err := ReadTCPRequestIntoSpan(ctx, cfg, record, filter)
+			require.NoError(t, err)
+			assert.True(t, ignore, "unexpected %s span", span.Method)
+		})
 	}
 }
 
 func TestMySQLFallbackPacketBoundaries(t *testing.T) {
+	t.Run("next packet in a separate chunk", func(t *testing.T) {
+		buf := largebuf.NewLargeBufferFrom(mysqlPacket(kMySQLQuery, []byte("SELECT 1")))
+		buf.AppendChunk(mysqlPacket(kMySQLQuery, []byte("DELETE FROM accounts")))
+
+		_, _, statement, _ := detectSQLPayload(false, buf)
+		assert.Equal(t, "SELECT 1", statement)
+	})
+
 	t.Run("truncated first packet with a split header", func(t *testing.T) {
 		packet := mysqlPacket(kMySQLQuery, []byte("SELECT 1 FROM accounts"))
 		captured := packet[:sqlprune.MySQLHdrSize+1+len("SELECT 1")]

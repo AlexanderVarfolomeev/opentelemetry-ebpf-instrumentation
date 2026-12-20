@@ -107,27 +107,29 @@ func TestReadTCPRequestIntoSpan_MSSQLResponseIsNotAQuery(t *testing.T) {
 	response := makeTDSPacket(kMSSQLResponse, 0x01, []byte("DELETE FROM accounts"))
 	batch := makeTDSPacket(kMSSQLBatch, 0x01, []byte{'S', 0, 'E', 0, 'L', 0, 'E', 0, 'C', 0, 'T', 0, ' ', 0, '1', 0})
 
-	ctx, cfg, filter := newTraceDispatcherTestContext()
-	defer ctx.Close()
-
 	for _, heuristics := range []bool{false, true} {
-		cfg.HeuristicSQLDetect = heuristics
-		event := makeTCPReq(string(response), 1433)
-		event.ConnInfo.D_port = 49152
-		record := &ringbuf.Record{RawSample: traceRecordBytes(&event)}
-		span, ignore, err := ReadTCPRequestIntoSpan(ctx, cfg, record, filter)
-		require.NoError(t, err)
-		assert.True(t, ignore, "heuristics=%t: unexpected %s span", heuristics, span.Method)
+		t.Run(fmt.Sprintf("HeuristicSQLDetect=%t", heuristics), func(t *testing.T) {
+			ctx, cfg, filter := newTraceDispatcherTestContext()
+			defer ctx.Close()
+			cfg.HeuristicSQLDetect = heuristics
 
-		// A batch in the opposite direction identifies the actual query and server.
-		event.RespLen = uint32(copy(event.Rbuf[:], batch))
-		record = &ringbuf.Record{RawSample: traceRecordBytes(&event)}
-		span, ignore, err = ReadTCPRequestIntoSpan(ctx, cfg, record, filter)
-		require.NoError(t, err)
-		require.False(t, ignore)
-		assert.Equal(t, "SELECT", span.Method)
-		assert.Equal(t, int(request.DBMSSQL), span.SubType)
-		assert.Equal(t, 1433, span.HostPort)
+			event := makeTCPReq(string(response), 1433)
+			event.ConnInfo.D_port = 49152
+			record := &ringbuf.Record{RawSample: traceRecordBytes(&event)}
+			span, ignore, err := ReadTCPRequestIntoSpan(ctx, cfg, record, filter)
+			require.NoError(t, err)
+			assert.True(t, ignore, "unexpected %s span", span.Method)
+
+			// A batch in the opposite direction identifies the actual query and server.
+			event.RespLen = uint32(copy(event.Rbuf[:], batch))
+			record = &ringbuf.Record{RawSample: traceRecordBytes(&event)}
+			span, ignore, err = ReadTCPRequestIntoSpan(ctx, cfg, record, filter)
+			require.NoError(t, err)
+			require.False(t, ignore)
+			assert.Equal(t, "SELECT", span.Method)
+			assert.Equal(t, int(request.DBMSSQL), span.SubType)
+			assert.Equal(t, 1433, span.HostPort)
+		})
 	}
 }
 

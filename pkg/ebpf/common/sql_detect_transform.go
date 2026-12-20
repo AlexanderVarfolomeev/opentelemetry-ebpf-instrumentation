@@ -10,22 +10,36 @@ import (
 	"go.opentelemetry.io/obi/pkg/internal/sqlprune"
 )
 
-func sqlKind(b *largebuf.LargeBuffer) request.SQLKind {
-	if isPostgres(b) {
-		if isMySQL(b) && postgresSQLBodyStatus(b) == postgresBodyInvalid {
-			return request.DBMySQL
+// sqlPayloadBounds returns the protocol and the number of captured bytes to scan.
+// A zero size skips the payload even when heuristic detection is enabled.
+func sqlPayloadBounds(b *largebuf.LargeBuffer) (request.SQLKind, int) {
+	mysqlHeader := readMySQLHeader(b)
+	isMySQL := mysqlHeader.isSQLCommand()
+
+	// Overlapping headers favor Postgres unless the body rules it out.
+	if isPostgres(b) && (!isMySQL || postgresSQLBodyStatus(b) != postgresBodyInvalid) {
+		return request.DBPostgres, b.Len()
+	}
+
+	if isMySQL {
+		// A new command starts at sequence zero. Keep accepting complete
+		// packets with other sequence IDs, but don't guess from a fragment.
+		packetLen := sqlprune.MySQLHdrSize + mysqlHeader.length
+		if mysqlHeader.seqID != mysqlCommandSeqID && packetLen > b.Len() {
+			return request.DBGeneric, 0
 		}
-		// Retain the existing PG fallback for incomplete captures. Generic
-		// would suppress SQL extraction when heuristic detection is disabled.
-		return request.DBPostgres
+		return request.DBMySQL, min(packetLen, b.Len())
 	}
-	if isMySQL(b) {
-		return request.DBMySQL
-	}
+
 	if isMSSQL(b) {
-		return request.DBMSSQL
+		// matchSQL tries both directions. A TDS result row can contain SQL text.
+		packetType, err := b.U8At(0)
+		if err != nil || packetType == kMSSQLResponse {
+			return request.DBGeneric, 0
+		}
+		return request.DBMSSQL, b.Len()
 	}
-	return request.DBGeneric
+	return request.DBGeneric, b.Len()
 }
 
 // If we have already identified Postgres or MySQL, allow the SQL
@@ -109,31 +123,14 @@ func firstSQLRun(buf []byte, minLen int) int {
 }
 
 func detectSQLPayload(useHeuristics bool, b *largebuf.LargeBuffer) (string, []string, string, request.SQLKind) {
-	sqlKind := sqlKind(b)
-
-	switch sqlKind {
-	case request.DBGeneric:
-		if !useHeuristics {
-			return "", nil, "", sqlKind
-		}
-	case request.DBMySQL:
-		// A new command starts at sequence zero. Keep accepting complete
-		// packets with other sequence IDs, but don't guess from a fragment.
-		length, seqID, ok := mysqlPacketHeader(b, 0)
-		if !ok || (seqID != mysqlCommandSeqID && length > b.Len()-sqlprune.MySQLHdrSize) {
-			return "", nil, "", request.DBGeneric
-		}
-	case request.DBMSSQL:
-		// matchSQL tries both directions. A TDS result row can contain SQL text.
-		packetType, err := b.U8At(0)
-		if err != nil || packetType == kMSSQLResponse {
-			return "", nil, "", request.DBGeneric
-		}
+	sqlKind, viewLen := sqlPayloadBounds(b)
+	if viewLen == 0 || (!useHeuristics && sqlKind == request.DBGeneric) {
+		return "", nil, "", sqlKind
 	}
 
-	view := b.UnsafeView()
-	if sqlKind == request.DBMySQL {
-		view = mysqlFirstPacket(view)
+	view, err := b.UnsafeViewAt(0, viewLen)
+	if err != nil {
+		return "", nil, "", request.DBGeneric
 	}
 
 	op, tables, sql := detectSQL(view)
