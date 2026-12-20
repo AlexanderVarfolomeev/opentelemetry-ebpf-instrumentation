@@ -131,7 +131,7 @@ func TestParsePerformativeDescriptor(t *testing.T) {
 		assert.Equal(t, descriptorTransfer, descriptor)
 	})
 
-	t.Run("transfer requires a list with a handle", func(t *testing.T) {
+	t.Run("transfer rejects an invalid or undersized list prefix", func(t *testing.T) {
 		for name, body := range map[string][]byte{
 			"null":         {0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x14, 0x40},
 			"list0":        {0x00, 0x53, 0x14, 0x45},

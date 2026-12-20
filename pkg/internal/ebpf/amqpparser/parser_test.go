@@ -25,7 +25,7 @@ func makeFrame(ft frameType, descriptor descriptor) []byte {
 func makeFrameOnChannel(ft frameType, descriptor descriptor, channel uint16) []byte {
 	body := []byte{describedTypeConstructor, formatCodeSmallULong, byte(descriptor), 0x45}
 	if descriptor == descriptorTransfer {
-		body = append(body[:smallULongDescriptorSize], 0xc0, 2, 1, 0x43) // list8, handle 0
+		body = append(body[:smallULongDescriptorSize], formatCodeList8, 2, 1, 0x43) // handle 0
 	}
 	frame := make([]byte, frameHeaderSize+len(body))
 	binary.BigEndian.PutUint32(frame[:4], uint32(len(frame)))
@@ -41,7 +41,7 @@ func makeULongFrame(ft frameType, descriptor descriptor) []byte {
 	body[0] = describedTypeConstructor
 	body[1] = formatCodeULong
 	binary.BigEndian.PutUint64(body[2:], uint64(descriptor))
-	body = append(body, 0xd0, 0, 0, 0, 5, 0, 0, 0, 1, 0x43) // list32, handle 0
+	body = append(body, formatCodeList32, 0, 0, 0, 5, 0, 0, 0, 1, 0x43) // handle 0
 
 	frame := make([]byte, frameHeaderSize+len(body))
 	binary.BigEndian.PutUint32(frame[:4], uint32(len(frame)))

@@ -64,8 +64,9 @@ var (
 	errNotDescribed      = errors.New("AMQP performative is not described")
 	errTruncated         = errors.New("AMQP ulong descriptor truncated")
 	errBadEncoding       = errors.New("unsupported AMQP descriptor encoding")
-	errInvalidTransfer   = errors.New("AMQP transfer requires a list with a handle")
 	errUnknownDescriptor = errors.New("unknown AMQP performative descriptor")
+
+	errInvalidTransferList = errors.New("invalid AMQP transfer list prefix")
 )
 
 type frameType uint8
@@ -208,7 +209,7 @@ func parseDescriptor(r *largebuf.LargeBufferReader, header frameHeader) (descrip
 	}
 
 	if desc == descriptorTransfer {
-		if err := checkTransferList(r, bodyEnd-r.ReadOffset()); err != nil {
+		if err := checkTransferListPrefix(r, bodyEnd-r.ReadOffset()); err != nil {
 			return 0, false, err
 		}
 	}
@@ -216,22 +217,23 @@ func parseDescriptor(r *largebuf.LargeBufferReader, header frameHeader) (descrip
 	return desc, true, nil
 }
 
-func checkTransferList(r *largebuf.LargeBufferReader, size int) error {
-	if size < minTransferList8Size {
-		return errInvalidTransfer
+func checkTransferListPrefix(r *largebuf.LargeBufferReader, remainingBodySize int) error {
+	if remainingBodySize < minTransferList8Size {
+		return errInvalidTransferList
 	}
 	if r.Remaining() == 0 {
 		// The capture ends at the descriptor, but the frame continues.
 		return nil
 	}
+
 	code, err := r.ReadU8()
 	if err != nil {
 		return err
 	}
-	if code == formatCodeList8 || (code == formatCodeList32 && size >= minTransferList32Size) {
+	if code == formatCodeList8 || (code == formatCodeList32 && remainingBodySize >= minTransferList32Size) {
 		return nil
 	}
-	return errInvalidTransfer
+	return errInvalidTransferList
 }
 
 // isKnownPerformativeDescriptor reports whether descriptor is a standard AMQP 1.0
