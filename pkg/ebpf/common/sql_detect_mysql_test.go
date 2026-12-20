@@ -163,14 +163,12 @@ func TestMySQLQueryTextBoundedToPacket(t *testing.T) {
 }
 
 func TestReadTCPRequestIntoSpan_VictoriaMetricsNotMySQL(t *testing.T) {
-	// A zstd block from a synthetic VictoriaMetrics batch with a method="DELETE" label.
-	// As a MySQL header it claims a 604-byte COM_QUERY with sequence ID 244.
-	block, err := hex.DecodeString("5c0200f403004b3a0100000013687474705f72657175657374735f746f74616c" +
-		"0003656e76000470726f6400066d6574686f64000644454c455445093ff00000" +
-		"00000000030063850cbfca380036")
-	require.NoError(t, err)
-
-	event := makeTCPReq(string(block), 49152)
+	// A zstd block from a synthetic VictoriaMetrics write. Its first five
+	// bytes look like a 604-byte COM_QUERY with sequence ID 244.
+	const block = "\x5c\x02\x00\xf4\x03\x00\x4b\x3a\x01\x00\x00\x00" +
+		"\x13http_requests_total\x00\x03env\x00\x04prod\x00\x06method\x00\x06DELETE" +
+		"\x09\x3f\xf0\x00\x00\x00\x00\x00\x00\x03\x00\x63\x85\x0c\xbf\xca\x38\x00\x36"
+	event := makeTCPReq(block, 49152)
 	event.ConnInfo.D_port = 8400
 	event.RespLen = 1
 	event.Rbuf[0] = 1
@@ -188,10 +186,10 @@ func TestReadTCPRequestIntoSpan_VictoriaMetricsNotMySQL(t *testing.T) {
 }
 
 func TestMySQLFallbackPacketBoundaries(t *testing.T) {
-	t.Run("truncated first packet", func(t *testing.T) {
+	t.Run("truncated first packet with a split header", func(t *testing.T) {
 		packet := mysqlPacket(kMySQLQuery, []byte("SELECT 1 FROM accounts"))
 		captured := packet[:sqlprune.MySQLHdrSize+1+len("SELECT 1")]
-		op, _, _, kind := detectSQLPayload(false, largebuf.NewLargeBufferFrom(captured))
+		op, _, _, kind := detectSQLPayload(false, mysqlChunkedBuffer(captured, 2))
 		assert.Equal(t, request.DBMySQL, kind)
 		assert.Equal(t, "SELECT", op)
 	})

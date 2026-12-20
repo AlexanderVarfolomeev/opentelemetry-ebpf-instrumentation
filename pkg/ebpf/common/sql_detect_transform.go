@@ -111,22 +111,22 @@ func firstSQLRun(buf []byte, minLen int) int {
 func detectSQLPayload(useHeuristics bool, b *largebuf.LargeBuffer) (string, []string, string, request.SQLKind) {
 	sqlKind := sqlKind(b)
 
-	if !useHeuristics && sqlKind == request.DBGeneric {
-		return "", nil, "", sqlKind
-	}
-
-	if sqlKind == request.DBMSSQL {
-		// The fallback scans both directions. A TDS response can contain SQL text in a result row.
-		packetType, err := b.U8At(0)
-		if err != nil || packetType == kMSSQLResponse {
-			return "", nil, "", request.DBGeneric
+	switch sqlKind {
+	case request.DBGeneric:
+		if !useHeuristics {
+			return "", nil, "", sqlKind
 		}
-	}
-
-	if sqlKind == request.DBMySQL {
-		// For incomplete captures, require the sequence ID of a new MySQL command.
+	case request.DBMySQL:
+		// A new command starts at sequence zero. Keep accepting complete
+		// packets with other sequence IDs, but don't guess from a fragment.
 		length, seqID, ok := mysqlPacketHeader(b, 0)
 		if !ok || (seqID != mysqlCommandSeqID && length > b.Len()-sqlprune.MySQLHdrSize) {
+			return "", nil, "", request.DBGeneric
+		}
+	case request.DBMSSQL:
+		// matchSQL tries both directions. A TDS result row can contain SQL text.
+		packetType, err := b.U8At(0)
+		if err != nil || packetType == kMSSQLResponse {
 			return "", nil, "", request.DBGeneric
 		}
 	}
