@@ -22,6 +22,12 @@ const (
 
 	formatCodeSmallULong byte = 0x53
 	formatCodeULong      byte = 0x80
+	formatCodeList8      byte = 0xc0
+	formatCodeList32     byte = 0xd0
+
+	// A transfer must fit the constructor, size, count and at least a uint0 handle.
+	minTransferList8Size  = 1 + 1 + 1 + 1
+	minTransferList32Size = 1 + 4 + 4 + 1
 
 	// Described-type prefix sizes: 0x00 constructor + format code + (1|8)-byte value.
 	smallULongDescriptorSize = 3
@@ -59,6 +65,8 @@ var (
 	errTruncated         = errors.New("AMQP ulong descriptor truncated")
 	errBadEncoding       = errors.New("unsupported AMQP descriptor encoding")
 	errUnknownDescriptor = errors.New("unknown AMQP performative descriptor")
+
+	errInvalidTransferList = errors.New("invalid AMQP transfer list prefix")
 )
 
 type frameType uint8
@@ -138,7 +146,7 @@ func parsePerformativeDescriptor(r *largebuf.LargeBufferReader, frameStart int, 
 		return 0, false, err
 	}
 
-	desc, found, err := parseDescriptor(r, header.Type, frameEnd-r.ReadOffset())
+	desc, found, err := parseDescriptor(r, header)
 	if err != nil {
 		return 0, false, err
 	}
@@ -150,15 +158,18 @@ func parsePerformativeDescriptor(r *largebuf.LargeBufferReader, frameStart int, 
 }
 
 // parseDescriptor attempts to decode a described-type ulong descriptor from the current read offset.
-func parseDescriptor(r *largebuf.LargeBufferReader, ft frameType, bodyLen int) (descriptor, bool, error) {
-	if bodyLen == 0 {
+func parseDescriptor(r *largebuf.LargeBufferReader, header frameHeader) (descriptor, bool, error) {
+	bodySize := int(header.Size) - header.bodyOffset()
+	if bodySize == 0 {
 		// AMQP heartbeat: zero-length body.
 		return 0, false, nil
 	}
-	if bodyLen < smallULongDescriptorSize {
+	available := min(bodySize, r.Remaining())
+	if available < smallULongDescriptorSize {
 		return 0, false, errBodyTooShort
 	}
 
+	bodyEnd := r.ReadOffset() + bodySize
 	constructor, err := r.ReadU8()
 	if err != nil {
 		return 0, false, err
@@ -181,7 +192,7 @@ func parseDescriptor(r *largebuf.LargeBufferReader, ft frameType, bodyLen int) (
 		}
 		desc = descriptor(value)
 	case formatCodeULong:
-		if bodyLen < uLongDescriptorSize {
+		if available < uLongDescriptorSize {
 			return 0, false, errTruncated
 		}
 		value, err := r.ReadU64BE()
@@ -193,11 +204,36 @@ func parseDescriptor(r *largebuf.LargeBufferReader, ft frameType, bodyLen int) (
 		return 0, false, errBadEncoding
 	}
 
-	if !isKnownPerformativeDescriptor(ft, desc) {
+	if !isKnownPerformativeDescriptor(header.Type, desc) {
 		return 0, false, errUnknownDescriptor
 	}
 
+	if desc == descriptorTransfer {
+		if err := checkTransferListPrefix(r, bodyEnd-r.ReadOffset()); err != nil {
+			return 0, false, err
+		}
+	}
+
 	return desc, true, nil
+}
+
+func checkTransferListPrefix(r *largebuf.LargeBufferReader, remainingBodySize int) error {
+	if remainingBodySize < minTransferList8Size {
+		return errInvalidTransferList
+	}
+	if r.Remaining() == 0 {
+		// The capture ends at the descriptor, but the frame continues.
+		return nil
+	}
+
+	code, err := r.ReadU8()
+	if err != nil {
+		return err
+	}
+	if code == formatCodeList8 || (code == formatCodeList32 && remainingBodySize >= minTransferList32Size) {
+		return nil
+	}
+	return errInvalidTransferList
 }
 
 // isKnownPerformativeDescriptor reports whether descriptor is a standard AMQP 1.0

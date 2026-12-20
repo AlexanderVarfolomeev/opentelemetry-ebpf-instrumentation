@@ -25,6 +25,9 @@ func makeAMQP10Header(protocolID byte) []byte {
 
 func makeAMQPSmallPerformativeFrame(descriptor byte) []byte {
 	body := []byte{0x00, 0x53, descriptor, 0x45}
+	if descriptor == testDescriptorTransfer {
+		body = append(body[:3], 0xc0, 2, 1, 0x43) // list8, handle 0
+	}
 	frame := make([]byte, 8+len(body))
 	binary.BigEndian.PutUint32(frame[:4], uint32(len(frame)))
 	frame[4] = 2
@@ -309,6 +312,12 @@ func TestMatchAMQP(t *testing.T) {
 	t.Run("non-AMQP traffic does not match", func(t *testing.T) {
 		event := &TCPRequestInfo{Direction: directionSend}
 		cases := map[string][]byte{
+			// A timestamp in a synthetic VictoriaMetrics block resembles a
+			// transfer descriptor followed by null instead of a list.
+			"VictoriaMetrics": {
+				0xdc, 0x01, 0x00, 0xb4, 0x02, 0x00, 0x70, 0x7a,
+				0x00, 0x53, 0x14, 0x40,
+			},
 			"MQTT CONNECT": {
 				0x10, 0x0e,
 				0x00, 0x04, 'M', 'Q', 'T', 'T', 0x04, 0x02, 0x00, 0x3c,

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -64,6 +65,7 @@ func TestMySQLParsing(t *testing.T) {
 			valid: true,
 			result: mySQLHdr{
 				length:  0x21,
+				seqID:   1,
 				command: 0x3,
 			},
 		},
@@ -87,9 +89,9 @@ func TestMySQLParsing(t *testing.T) {
 		},
 	} {
 		t.Run(ts.name, func(t *testing.T) {
-			hdr := readMySQLHeader(ts.bytes)
+			hdr := readMySQLHeader(largebuf.NewLargeBufferFrom(ts.bytes))
 			assert.Equal(t, ts.result, hdr)
-			assert.Equal(t, ts.valid, isMySQL(largebuf.NewLargeBufferFrom(ts.bytes)))
+			assert.Equal(t, ts.valid, hdr.isSQLCommand())
 		})
 	}
 }
@@ -159,6 +161,64 @@ func TestMySQLQueryTextBoundedToPacket(t *testing.T) {
 	t.Run("empty packet", func(t *testing.T) {
 		assert.Empty(t, mysqlQueryTextView(largebuf.NewLargeBufferFrom([]byte{0, 0, 0, 0, kMySQLQuery}), 0))
 		assert.Empty(t, mysqlQueryTextView(largebuf.NewLargeBufferFrom([]byte{1, 0, 0, 0, kMySQLQuery}), 0))
+	})
+}
+
+func TestReadTCPRequestIntoSpan_VictoriaMetricsNotMySQL(t *testing.T) {
+	// A zstd block from a synthetic VictoriaMetrics write. Its first five
+	// bytes look like a 604-byte COM_QUERY with sequence ID 244.
+	const block = "\x5c\x02\x00\xf4\x03\x00\x4b\x3a\x01\x00\x00\x00" +
+		"\x13http_requests_total\x00\x03env\x00\x04prod\x00\x06method\x00\x06DELETE" +
+		"\x09\x3f\xf0\x00\x00\x00\x00\x00\x00\x03\x00\x63\x85\x0c\xbf\xca\x38\x00\x36"
+	event := makeTCPReq(block, 49152)
+	event.ConnInfo.D_port = 8400
+	event.RespLen = 1
+	event.Rbuf[0] = 1
+
+	for _, heuristics := range []bool{false, true} {
+		t.Run(fmt.Sprintf("HeuristicSQLDetect=%t", heuristics), func(t *testing.T) {
+			ctx, cfg, filter := newTraceDispatcherTestContext()
+			defer ctx.Close()
+			cfg.HeuristicSQLDetect = heuristics
+
+			record := &ringbuf.Record{RawSample: traceRecordBytes(&event)}
+			span, ignore, err := ReadTCPRequestIntoSpan(ctx, cfg, record, filter)
+			require.NoError(t, err)
+			assert.True(t, ignore, "unexpected %s span", span.Method)
+		})
+	}
+}
+
+func TestMySQLFallbackPacketBoundaries(t *testing.T) {
+	t.Run("next packet in a separate chunk", func(t *testing.T) {
+		buf := largebuf.NewLargeBufferFrom(mysqlPacket(kMySQLQuery, []byte("SELECT 1")))
+		buf.AppendChunk(mysqlPacket(kMySQLQuery, []byte("DELETE FROM accounts")))
+
+		_, _, statement, _ := detectSQLPayload(false, buf)
+		assert.Equal(t, "SELECT 1", statement)
+	})
+
+	t.Run("truncated first packet with a split header", func(t *testing.T) {
+		packet := mysqlPacket(kMySQLQuery, []byte("SELECT 1 FROM accounts"))
+		captured := packet[:sqlprune.MySQLHdrSize+1+len("SELECT 1")]
+		op, _, _, kind := detectSQLPayload(false, mysqlChunkedBuffer(captured, 2))
+		assert.Equal(t, request.DBMySQL, kind)
+		assert.Equal(t, "SELECT", op)
+	})
+
+	t.Run("complete packet with nonzero sequence ID", func(t *testing.T) {
+		packet := mysqlSeqPacket(1, append([]byte{kMySQLQuery}, "SELECT 1"...))
+		op, _, _, kind := detectSQLPayload(false, largebuf.NewLargeBufferFrom(packet))
+		assert.Equal(t, request.DBMySQL, kind)
+		assert.Equal(t, "SELECT", op)
+	})
+
+	t.Run("packet one byte short with nonzero sequence ID", func(t *testing.T) {
+		packet := mysqlSeqPacket(1, append([]byte{kMySQLQuery}, "SELECT 1;"...))
+		captured := packet[:len(packet)-1]
+		op, _, _, kind := detectSQLPayload(false, largebuf.NewLargeBufferFrom(captured))
+		assert.Equal(t, request.DBGeneric, kind)
+		assert.Empty(t, op)
 	})
 }
 

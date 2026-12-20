@@ -30,7 +30,8 @@ func TestMySQLQueryProtocolLengthCollision(t *testing.T) {
 			buf := largebuf.NewLargeBufferFrom(packet)
 
 			assert.False(t, isPostgres(buf))
-			assert.Equal(t, request.DBMySQL, sqlKind(buf))
+			kind, _ := sqlPayloadBounds(buf)
+			assert.Equal(t, request.DBMySQL, kind)
 
 			cfg := &config.EBPFTracer{
 				CouchbaseDBCacheSize:                1,
@@ -118,7 +119,8 @@ func TestMySQLPreparedProtocolLengthCollision(t *testing.T) {
 					binary.LittleEndian.PutUint16(packet[19:], uint16(len(value))) // string length
 					copy(packet[21:], value)                                       // string bytes
 				}
-				assert.Equal(t, request.DBMySQL, sqlKind(largebuf.NewLargeBufferFrom(packet)))
+				kind, _ := sqlPayloadBounds(largebuf.NewLargeBufferFrom(packet))
+				assert.Equal(t, request.DBMySQL, kind)
 			})
 		}
 	}
@@ -161,12 +163,16 @@ func TestPostgresReverseProtocolCollision(t *testing.T) {
 					body = append([]byte("SELECT 1"+strings.Repeat(" ", size-4-9)), 0)
 				}
 				packet := postgresTestPacket(op, body)
-				require.True(t, isMySQL(largebuf.NewLargeBufferFrom(packet)), "exercise overlapping headers")
-				assert.Equal(t, request.DBPostgres, sqlKind(largebuf.NewLargeBufferFrom(packet)))
-				// Coalesced messages must not be mistaken for a length mismatch.
+				hdr := readMySQLHeader(largebuf.NewLargeBufferFrom(packet))
+				require.True(t, hdr.isSQLCommand(), "exercise overlapping headers")
+
+				// Both coalesced and truncated messages must retain the Postgres classification.
 				pipeline := append(append([]byte(nil), packet...), postgresTestPacket('S', nil)...)
-				assert.Equal(t, request.DBPostgres, sqlKind(largebuf.NewLargeBufferFrom(pipeline)))
-				assert.Equal(t, request.DBPostgres, sqlKind(largebuf.NewLargeBufferFrom(packet[:6])))
+				for _, captured := range [][]byte{packet, pipeline, packet[:6]} {
+					kind, size := sqlPayloadBounds(largebuf.NewLargeBufferFrom(captured))
+					assert.Equal(t, request.DBPostgres, kind, "captured %d bytes", len(captured))
+					assert.Equal(t, len(captured), size)
+				}
 			})
 		}
 	}
@@ -231,7 +237,7 @@ func TestMatchSQLTruncatedPostgresCollision(t *testing.T) {
 			// Retain the complete SELECT expression, but not the full declared message.
 			captured := packet[:pgHeaderLen+len("SELECT 1")]
 			buf := largebuf.NewLargeBufferFrom(captured)
-			require.True(t, isMySQL(buf))
+			require.True(t, readMySQLHeader(buf).isSQLCommand())
 			require.Equal(t, postgresBodyIncomplete, postgresSQLBodyStatus(buf))
 			cfg := config.EBPFTracer{
 				CouchbaseDBCacheSize:                1,
